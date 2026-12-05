@@ -29,6 +29,17 @@ startup/recovery audits remain required. Stop joins work and keeps unresolved
 originals. Closing can keep the profile in the tray; Exit drains it. Sign-in
 startup is per profile. Signed update/checkpoint/backup paths remain in use.
 Existing SQLite, DPAPI connection, identity and exclusions remain authoritative.
+Settings includes **Protected mode**, an explicit per-profile opt-in. Fresh and
+unenrolled profiles default to off; their ordinary synchronization does not use
+the protected writer's local free-space reserve (40 GiB by default). The switch
+is labelled **Enable when available**: before first activation an unsupported
+server retains ordinary synchronization; after enrollment no downgrade is
+allowed. Existing
+profiles with retained protected state migrate to on when the new field is
+absent, without rewriting their original preferences. Switching joins active
+work before persisting the option. Turning it off after activation pauses the
+profile's protected work, keeps its recovery data and refuses a legacy-protocol
+downgrade. Re-enabling resumes admission; the configured reserve is preserved.
 `desktop-view.json` stores only view options and bounded activity; unknown future
 fields are retained and invalid state is refused without resetting the profile.
 

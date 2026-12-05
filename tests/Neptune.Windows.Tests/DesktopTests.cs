@@ -142,6 +142,81 @@ public sealed class DesktopTests
     });
 
     [Fact]
+    public Task ProtectedSettingIsOffByDefaultAndActualCheckboxPersistsWithoutChangingReserve() => Sta.Run(async () =>
+    {
+        var profile = Profile();
+        var preferences = new WindowsPreferencesStore(profile.StateDirectory);
+        preferences.Write(WindowsPreferences.Default with { MinimumFreeDiskBytes = 123456 });
+        await using (var controller = await DesktopSyncController.OpenAsync(profile))
+        {
+            Assert.False(controller.State.ProtectedSynchronizationEnabled);
+            using var window = new DesktopWindow(controller, withTray: false, startAutomatically: false);
+            await ToggleProtectedAsync(window, controller, true);
+            Assert.True(preferences.ReadForUpdate().ProtectedSynchronizationEnabled);
+            Assert.Equal(123456, preferences.Read().MinimumFreeDiskBytes);
+            await ToggleProtectedAsync(window, controller, false);
+            Assert.False(preferences.ReadForUpdate().ProtectedSynchronizationEnabled);
+            Assert.False(controller.ProtectedModePaused);
+        }
+        await using var reopened = await DesktopSyncController.OpenAsync(profile);
+        Assert.False(reopened.State.ProtectedSynchronizationEnabled);
+        Assert.Equal(123456, reopened.State.ProtectedMinimumFreeDiskBytes);
+    });
+
+    [Fact]
+    public Task DisablingProtectedSettingJoinsWorkKeepsEnrollmentAndDoesNotRestartAnOrdinaryWriter() => Sta.Run(async () =>
+    {
+        var ct = TestContext.Current.CancellationToken; var profile = Profile();
+        var source = Path.Combine(Path.GetDirectoryName(profile.StateDirectory)!, "source"); Directory.CreateDirectory(source);
+        await File.WriteAllTextAsync(Path.Combine(source, "keep.txt"), "original", ct);
+        var guarded = Path.Combine(profile.StateDirectory, "guarded-sync"); Directory.CreateDirectory(guarded);
+        var marker = Path.Combine(guarded, new string('a', 64) + ".json");
+        const string evidence = "retained protected evidence"; await File.WriteAllTextAsync(marker, evidence, ct);
+        var identity = await new ClientIdentityStore(profile.StateDirectory).GetOrCreateAsync();
+        var store = new NeptuneStateStore(Path.Combine(profile.StateDirectory, "neptune.db")); await store.InitializeAsync(ct);
+        await store.AddMappingAsync(new("source", identity, source, true, DateTimeOffset.UtcNow), ct);
+        new WindowsConnectionStore(profile.StateDirectory).Write(new(new("https://kernel.test"), new string('a', 43), new string('b', 43), "Assigned"));
+        using var transport = new HeldTransport(); using var http = new HttpClient(transport);
+        await using var controller = await DesktopSyncController.OpenAsync(profile, () => new(profile, http));
+        Assert.True(controller.State.ProtectedSynchronizationEnabled); // existing enrollment migration
+        var running = controller.StartAsync(false); await transport.Entered.Task.WaitAsync(TimeSpan.FromSeconds(15), ct);
+        await controller.SetProtectedSynchronizationAsync(false).WaitAsync(TimeSpan.FromSeconds(15), ct); await running;
+        Assert.True(transport.Cancelled); Assert.False(controller.Active); Assert.True(controller.ProtectedModePaused);
+        Assert.False(new WindowsPreferencesStore(profile.StateDirectory).ReadForUpdate().ProtectedSynchronizationEnabled);
+        Assert.Equal(evidence, await File.ReadAllTextAsync(marker, ct));
+        Assert.Equal("original", await File.ReadAllTextAsync(Path.Combine(source, "keep.txt"), ct));
+        var tray = TrayPresentation.Read(controller); Assert.False(tray.CanSync); Assert.Contains("Protected", tray.Title);
+        await controller.StartAsync(true); Assert.False(controller.Active); Assert.Contains("Protected mode", controller.Notice);
+        Assert.Equal(0, transport.Mutations);
+    });
+
+    private static async Task ToggleProtectedAsync(DesktopWindow window, DesktopSyncController controller, bool desired)
+    {
+        window.Navigate(View.Settings);
+        window.Surface.Measure(new Size(900, 675)); window.Surface.Arrange(new Rect(0, 0, 900, 675)); window.Surface.UpdateLayout();
+        var control = FindProtected(window.Surface) ?? throw new InvalidOperationException("Protected setting control missing");
+        Assert.Equal(controller.State.ProtectedSynchronizationEnabled, control.IsChecked);
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Changed(bool _) { if (!controller.State.Configuring && controller.State.ProtectedSynchronizationEnabled == desired) done.TrySetResult(); }
+        controller.Changed += Changed;
+        try
+        {
+            control.IsChecked = desired;
+            control.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            await done.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        }
+        finally { controller.Changed -= Changed; }
+    }
+
+    private static System.Windows.Controls.CheckBox? FindProtected(DependencyObject node)
+    {
+        if (node is System.Windows.Controls.CheckBox check && System.Windows.Automation.AutomationProperties.GetAutomationId(check) == "ProtectedSynchronization") return check;
+        foreach (var child in LogicalTreeHelper.GetChildren(node).OfType<DependencyObject>())
+            if (FindProtected(child) is { } found) return found;
+        return null;
+    }
+
+    [Fact]
     public Task ExternallyDamagedViewSettingsDoNotPreventSafeStopAndDispose() => Sta.Run(async () =>
     {
         var profile = Profile();

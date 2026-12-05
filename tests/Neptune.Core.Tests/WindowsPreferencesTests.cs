@@ -42,7 +42,7 @@ public sealed class WindowsPreferencesTests
             var store = new WindowsPreferencesStore(directory);
             Assert.Equal(WindowsPreferences.Default, store.Read());
 
-            var expected = new WindowsPreferences("light", false, false) { SmallBatchMappings = ["mapping-one", "mapping-two"] };
+            var expected = new WindowsPreferences("light", false, false) { SmallBatchMappings = ["mapping-one", "mapping-two"], ProtectedSynchronizationEnabled = true };
             store.Write(expected);
             var actual = store.Read();
             Assert.Equal(expected with { SmallBatchMappings = actual.SmallBatchMappings }, actual);
@@ -156,5 +156,48 @@ public sealed class WindowsPreferencesTests
         Assert.Equal(negotiated, WindowsPreferences.Default.ApplyLocalResourcePolicy(negotiated));
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             (preferences with { MinimumFreeDiskBytes = -1 }).ApplyLocalResourcePolicy(negotiated));
+    }
+
+    [Fact]
+    public void ProtectedModeDefaultsOffForNewAndUnenrolledLegacyProfilesWithoutRewritingThem()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "neptune-protected-default-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new WindowsPreferencesStore(directory);
+            Assert.False(store.Read().ProtectedSynchronizationEnabled);
+            Directory.CreateDirectory(Path.Combine(directory, "guarded-sync"));
+            const string original = """{"Theme":"dark","SynchronizationEnabled":false,"MinimumFreeDiskBytes":123456,"FuturePolicy":{"mode":42}}""";
+            var file = Path.Combine(directory, "preferences.json"); File.WriteAllText(file, original);
+            Assert.False(store.ReadForUpdate().ProtectedSynchronizationEnabled);
+            Assert.Equal(123456, store.Read().MinimumFreeDiskBytes);
+            Assert.Equal(original, File.ReadAllText(file));
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RetainedProtectedStateKeepsLegacyOptInWithoutChangingPreferencesOrEvidence(bool hasPreferences)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "neptune-protected-migration-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var guarded = Path.Combine(directory, "guarded-sync"); Directory.CreateDirectory(guarded);
+            var marker = Path.Combine(guarded, new string('a', 64) + ".json"); File.WriteAllText(marker, "retained enrollment evidence");
+            const string original = """{"Theme":"light","SynchronizationEnabled":false,"MinimumFreeDiskBytes":123456}""";
+            var file = Path.Combine(directory, "preferences.json"); if (hasPreferences) File.WriteAllText(file, original);
+            var store = new WindowsPreferencesStore(directory); var preferences = store.ReadForUpdate();
+            Assert.True(preferences.ProtectedSynchronizationEnabled);
+            Assert.Equal(hasPreferences, File.Exists(file));
+            if (hasPreferences) { Assert.False(preferences.SynchronizationEnabled); Assert.Equal(original, File.ReadAllText(file)); }
+            store.Write(preferences with { ProtectedSynchronizationEnabled = false });
+            Assert.False(store.ReadForUpdate().ProtectedSynchronizationEnabled);
+            Assert.True(store.HasRetainedProtectedState());
+            Assert.Equal("retained enrollment evidence", File.ReadAllText(marker));
+            Assert.Equal(preferences.MinimumFreeDiskBytes, store.Read().MinimumFreeDiskBytes);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
     }
 }

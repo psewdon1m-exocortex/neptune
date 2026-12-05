@@ -18,9 +18,10 @@ internal sealed class DesktopSyncController : IAsyncDisposable
     internal string? Notice { get; private set; }
     internal bool Active => _running || _stopping;
     internal bool Stopping => _stopping;
+    internal bool ProtectedModePaused => !State.ProtectedSynchronizationEnabled && State.RetainedProtectedState;
     internal SyncProgressDisplay Display => _display.Update(_progress ?? new(null, 0, 0, new(SyncProgressStage.Preparing)));
     internal Mirror? Current => _progress?.MappingId is { } id ? State.Mirrors.SingleOrDefault(mirror => mirror.Id == id) : null;
-    internal string Headline => _stopping ? "Stopping synchronization…" : Active ? Display.Title : Status switch
+    internal string Headline => _stopping ? "Stopping synchronization…" : Active ? Display.Title : ProtectedModePaused ? "Protected synchronization paused" : Status switch
     {
         Outcome.Completed => "Changes processed", Outcome.Stopped => "Sync stopped", Outcome.Waiting => "Waiting to retry",
         Outcome.Failed => "Needs attention", _ => "Ready to sync"
@@ -63,6 +64,9 @@ internal sealed class DesktopSyncController : IAsyncDisposable
             state.Theme = preferences.Theme == "light" ? Look.Light : Look.Dark;
             state.Enabled = preferences.SynchronizationEnabled; state.LinkedPalette = preferences.SynchronizeSaturnPalette;
             state.Automatic = preferences.AutomaticVerification; state.IntervalMinutes = preferences.VerificationIntervalMinutes;
+            state.ProtectedSynchronizationEnabled = preferences.ProtectedSynchronizationEnabled;
+            state.ProtectedMinimumFreeDiskBytes = preferences.MinimumFreeDiskBytes;
+            state.RetainedProtectedState = controller._preferencesStore.HasRetainedProtectedState();
             controller.Connection = controller._connections.Read();
             state.Connected = controller.Connection is not null; state.StartAtLogin = controller._autostart.IsEnabled();
             if (controller._views.Read() is { } view)
@@ -102,10 +106,10 @@ internal sealed class DesktopSyncController : IAsyncDisposable
     private void AvailabilityChanged(object? sender, NetworkAvailabilityEventArgs args) => NetworkChanged(sender, args);
     private void PowerChanged(object sender, PowerModeChangedEventArgs args)
     { if (args.Mode == PowerModes.Resume) NetworkChanged(sender, args); }
-    private bool CanRun => !_disposed && !_stopping && !_admissionHold && !State.Configuring && State.Enabled && State.Connected && State.Mirrors.Any(mirror => mirror.Enabled);
+    private bool CanRun => !_disposed && !_stopping && !_admissionHold && !ProtectedModePaused && !State.Configuring && State.Enabled && State.Connected && State.Mirrors.Any(mirror => mirror.Enabled);
     internal Task StartAsync(bool forceAudit)
     {
-        if (!CanRun) { Notice = "Enable synchronization and configure the connection and a folder first."; Announce(); return Task.CompletedTask; }
+        if (!CanRun) { Notice = ProtectedModePaused ? "Enable Protected mode in Settings to resume this profile. Recovery data is kept; ordinary synchronization cannot replace it." : "Enable synchronization and configure the connection and a folder first."; Announce(); return Task.CompletedTask; }
         _pending = true; _force |= forceAudit;
         if (_running) return _runTask ?? Task.CompletedTask;
         _running = true; _runTask = RunAsync(); return _runTask;
@@ -149,6 +153,9 @@ internal sealed class DesktopSyncController : IAsyncDisposable
         catch (Exception error) { RecordFailure(error); }
         finally
         {
+            try { State.RetainedProtectedState = _preferencesStore.HasRetainedProtectedState(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+            { State.RetainedProtectedState = true; _admissionHold = true; RecordFailure(error); }
             ++_epoch; _running = false; _progress = null; _display.Stop();
             _runStop.Dispose(); _runStop = null; Announce();
         }
@@ -197,6 +204,31 @@ internal sealed class DesktopSyncController : IAsyncDisposable
         }
         finally { State.Configuring = false; _configuration.Release(); Announce(); }
         if (enabled) OnWork("");
+    }
+
+    internal async Task SetProtectedSynchronizationAsync(bool enabled)
+    {
+        using var command = EnterCommand();
+        await _configuration.WaitAsync(command.Token); State.Configuring = true; Announce();
+        var resume = false;
+        try
+        {
+            resume = !_admissionHold || ProtectedModePaused;
+            await StopAsync();
+            var desired = _preferencesStore.ReadForUpdate() with { ProtectedSynchronizationEnabled = enabled };
+            _preferencesStore.Write(desired); _preferences = desired;
+            State.ProtectedSynchronizationEnabled = enabled;
+            State.ProtectedMinimumFreeDiskBytes = desired.MinimumFreeDiskBytes;
+            State.RetainedProtectedState = _preferencesStore.HasRetainedProtectedState();
+            State.AddLog(enabled ? "Protected mode enabled" : "Protected mode disabled",
+                State.RetainedProtectedState
+                    ? enabled ? "Protected work can resume; existing recovery data is kept." : "Protected work paused; recovery data retained."
+                    : enabled ? "Protected synchronization requested when supported by Saturn." : "Ordinary synchronization remains available.");
+            _views.Write(State);
+            if (resume && !ProtectedModePaused) Resume();
+        }
+        finally { State.Configuring = false; _configuration.Release(); Announce(); }
+        if (resume && CanRun) OnWork("");
     }
     internal async Task SetMappingEnabledAsync(Mirror mirror, bool enabled)
     {

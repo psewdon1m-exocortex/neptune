@@ -333,6 +333,19 @@ internal sealed partial class DesktopWindow
         times.IsEnabled = state.Automatic;
         page.Children.Add(Setting("Synchronization", auto, times));
 
+        var protectedMode = Check("Enable when available", state.ProtectedSynchronizationEnabled,
+            enabled => _ = CommandAsync(() => engine.SetProtectedSynchronizationAsync(enabled)));
+        AutomationProperties.SetAutomationId(protectedMode, "ProtectedSynchronization");
+        protectedMode.IsEnabled = !state.Configuring;
+        var protectedDetail = engine.ProtectedModePaused
+            ? "This profile's protected work is paused. Re-enable to resume; recovery data is kept."
+            : state.ProtectedSynchronizationEnabled
+                ? "Uses protected sync when Saturn supports it. Before first activation, ordinary sync remains available otherwise."
+                : "Off by default. This reserve does not restrict ordinary synchronization.";
+        page.Children.Add(Setting("Protected mode", protectedMode, Text(protectedDetail, 12, "Muted"),
+            (Text("Local free-space reserve", 12, "Muted"),
+             Text(Amount(state.ProtectedMinimumFreeDiskBytes) + (state.ProtectedSynchronizationEnabled ? " · protected sync only" : " · inactive"), 12, "Muted", mono: true))));
+
         page.Children.Add(Setting("Connection",
             Text(state.Connected ? state.Alias : "Disconnected", 14, state.Connected ? "Success" : "Muted"),
             Actions([Button("Configure connection", Connection)], bottom: 0)));

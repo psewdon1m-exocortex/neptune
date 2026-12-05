@@ -100,6 +100,39 @@ public sealed partial class WindowsEnrollmentTests
         finally { SqliteConnection.ClearAllPools(); Directory.Delete(directory, true); }
     }
 
+    [Fact]
+    public async Task OrdinarySyncIgnoresInactiveProtectedDiskReserveAndDoesNotNegotiateProtectedWriter()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "neptune-protected-off-service-" + Guid.NewGuid().ToString("N"));
+        var source = Path.Combine(directory, "Documents"); Directory.CreateDirectory(source);
+        await File.WriteAllTextAsync(Path.Combine(source, "keep.txt"), "local original", TestContext.Current.CancellationToken);
+        new WindowsPreferencesStore(directory).Write(WindowsPreferences.Default with { MinimumFreeDiskBytes = long.MaxValue });
+        using var handler = new Handler("Assigned"); using var http = new HttpClient(handler);
+        var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("local original")));
+        handler.DavOverride = request =>
+        {
+            if (request.Method != HttpMethod.Put) return null;
+            var response = new HttpResponseMessage(HttpStatusCode.Created);
+            response.Headers.ETag = new System.Net.Http.Headers.EntityTagHeaderValue($"\"sha256-{digest}\"");
+            return response;
+        };
+        await using var service = new WindowsSyncService(new("protected-off-test", directory, false), http);
+        try
+        {
+            var state = new NeptuneStateStore(Path.Combine(directory, "neptune.db")); await state.InitializeAsync(TestContext.Current.CancellationToken);
+            var mapping = new SyncMapping("mapping-id", "client-id", source, true, DateTimeOffset.UtcNow);
+            await state.AddMappingAsync(mapping, TestContext.Current.CancellationToken);
+            var connected = await service.ConnectAsync("client-id", new(new Uri("https://kernel.test"), "kernel-fixture", new string('a', 32), "Assigned"), TestContext.Current.CancellationToken);
+            var result = await service.SyncAsync("client-id", [mapping], connected.Connection, cancellationToken: TestContext.Current.CancellationToken);
+            Assert.False(result.Guarded); Assert.Equal(1, result.UploadedFiles);
+            Assert.Equal(0, handler.ProtectedCapabilityRequests);
+            Assert.False(Directory.Exists(Path.Combine(directory, "guarded-sync")));
+            Assert.Equal("local original", await File.ReadAllTextAsync(Path.Combine(source, "keep.txt"), TestContext.Current.CancellationToken));
+            Assert.Equal(long.MaxValue, new WindowsPreferencesStore(directory).Read().MinimumFreeDiskBytes);
+        }
+        finally { SqliteConnection.ClearAllPools(); Directory.Delete(directory, true); }
+    }
+
     [Theory]
     [InlineData(50)]
     [InlineData(-1)]
@@ -295,6 +328,7 @@ public sealed partial class WindowsEnrollmentTests
         public int EnrollmentRequests {get;private set;}
         public int OutdoorRequests { get; private set; }
         public int SnapshotRequests { get; private set; }
+        public int ProtectedCapabilityRequests { get; private set; }
         public List<Uri> DavRequests { get; } = [];
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -326,7 +360,10 @@ public sealed partial class WindowsEnrollmentTests
                 return Task.FromResult(Json(new { id = "82b44ad9-6360-45cc-9a0c-a36cce13b559", syncRootId = "d3eeae64-79d8-492b-b4b7-3b535ebd2a48", syncFolderName = folder }));
             }
             if (route == "/sync/v1/roots/d3eeae64-79d8-492b-b4b7-3b535ebd2a48/capabilities")
+            {
+                ProtectedCapabilityRequests++;
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound) { RequestMessage = request });
+            }
             if (route == "/api/v1/sync/roots/d3eeae64-79d8-492b-b4b7-3b535ebd2a48/capabilities")
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound) { RequestMessage = request });
             if (route == "/preferences") return Task.FromResult(Json(new { accentColor = "#00A8FF" }));

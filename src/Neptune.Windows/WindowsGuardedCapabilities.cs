@@ -135,6 +135,13 @@ internal static class WindowsGuardedCapabilities
         if (!enrolled && Directory.Exists(Path.Combine(root, key)))
             throw new InvalidDataException("Guarded state exists without its enrollment marker; legacy fallback is refused.");
         if (enrolled) RequireMarker(marker, origin, deviceId, rootId);
+        var preferenceStore = new WindowsPreferencesStore(stateDirectory);
+        var preferences = preferenceStore.ReadForUpdate();
+        if (!preferences.ProtectedSynchronizationEnabled)
+        {
+            if (enrolled || preferenceStore.HasRetainedProtectedState()) throw PausedProtectedMode();
+            return null;
+        }
         if (!allowEnrollment)
         {
             if (enrolled) throw new InvalidDataException("An enrolled namespace still has an unfinished legacy original; reconcile it before admitting guarded work.");
@@ -159,7 +166,6 @@ internal static class WindowsGuardedCapabilities
             bytes.Write(buffer, 0, count);
         }
         var parsed = Parse(bytes.ToArray(), deviceId, rootId);
-        var preferences = new WindowsPreferencesStore(stateDirectory).Read();
         var result = parsed with { Budget = preferences.ApplyLocalResourcePolicy(parsed.Budget) };
         profileLease.RequireCurrent();
         using var markerLease = WindowsGuardedStateLease.Open(root, create: true);
@@ -182,6 +188,15 @@ internal static class WindowsGuardedCapabilities
         }
         return result;
     }
+
+    internal static void RequireModeEnabledForRetainedState(string stateDirectory)
+    {
+        var preferences = new WindowsPreferencesStore(stateDirectory);
+        if (!preferences.ReadForUpdate().ProtectedSynchronizationEnabled && preferences.HasRetainedProtectedState())
+            throw PausedProtectedMode();
+    }
+
+    private static InvalidOperationException PausedProtectedMode() => new("Protected synchronization is paused. Enable Protected mode in Settings to resume this profile. Recovery data is retained; switching to ordinary synchronization is refused.");
 
     private static void RequireMarker(string file, Uri origin, string deviceId, string rootId)
     {

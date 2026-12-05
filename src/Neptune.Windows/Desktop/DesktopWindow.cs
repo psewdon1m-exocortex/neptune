@@ -526,9 +526,9 @@ internal sealed partial class DesktopWindow : Window, IDisposable
         }
     }
 
-    private bool CanSync => state.Enabled && state.Connected && state.Mirrors.Any(m => m.Enabled);
+    private bool CanSync => state.Enabled && state.Connected && !engine.ProtectedModePaused && state.Mirrors.Any(m => m.Enabled);
 
-    private string OverviewHeadline() => engine.Status != Outcome.Ready ? engine.Headline :
+    private string OverviewHeadline() => engine.ProtectedModePaused || engine.Status != Outcome.Ready ? engine.Headline :
         !state.Connected ? "Connection not configured" : !state.Enabled ? "Sync disabled" :
         state.Mirrors.Any(m => m.Enabled && m.ConfirmedAt is null) ? "Folders ready to check" : "Ready to sync";
 

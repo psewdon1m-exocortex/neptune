@@ -26,13 +26,14 @@ internal sealed record TrayPresentation(string Title, string Detail, TrayTone To
     {
         var state = engine.State;
         var canSync = state.Enabled && state.Connected && state.Mirrors.Any(m => m.Enabled)
-            && !state.Configuring && !engine.Stopping;
+            && !state.Configuring && !engine.Stopping && !engine.ProtectedModePaused;
         var label = engine.Active ? "Stop synchronization" : "Sync now";
         TrayPresentation Status(string title, string detail, TrayTone tone) => new(title, detail, tone, label, canSync);
         var profile = "Profile / " + engine.Profile.ProfileId;
         if (engine.Stopping) return Status("Stopping synchronization…", "Waiting for active work to finish safely", TrayTone.Warning);
         if (state.Configuring) return Status("Applying settings…", profile, TrayTone.Working);
         if (!state.Enabled) return Status("Synchronization paused", profile, TrayTone.Warning);
+        if (engine.ProtectedModePaused) return Status("Protected synchronization paused", "Enable Protected mode in Settings to resume; recovery data is kept", TrayTone.Warning);
         if (!state.Connected) return Status("Connection not configured", profile, TrayTone.Warning);
         if (engine.Status == Outcome.Failed) return Status("Needs attention", engine.Notice ?? profile, TrayTone.Error);
         if (engine.Service.NetworkState != "Online") return Status(engine.Service.NetworkState, profile, TrayTone.Warning);

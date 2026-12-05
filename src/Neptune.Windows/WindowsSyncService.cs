@@ -142,6 +142,7 @@ public sealed partial class WindowsSyncService(WindowsProfileContext profile, Ht
         if (selection is null) await JoinSelectedDataAsync(cancellationToken);
         ObjectDisposedException.ThrowIf(_disposed, this);
         if(_admissionPaused)throw new InvalidOperationException("Profile admission is paused for checkpoint/update.");
+        WindowsGuardedCapabilities.RequireModeEnabledForRetainedState(profile.StateDirectory);
         RememberConnection(clientInstanceId, connection);
         routeCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, Network.Admit());
         cancellationToken = routeCancellation.Token;

@@ -41,6 +41,9 @@ internal sealed class DesktopState
     internal bool Enabled { get; set; }
     internal bool Automatic { get; set; }
     internal int IntervalMinutes { get; set; } = 30;
+    internal bool ProtectedSynchronizationEnabled { get; set; }
+    internal bool RetainedProtectedState { get; set; }
+    internal long ProtectedMinimumFreeDiskBytes { get; set; }
     internal bool StartAtLogin { get; set; }
     internal bool StayInTray { get; set; } = true;
     internal bool Connected { get; set; }

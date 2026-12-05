@@ -128,13 +128,61 @@ public sealed class WindowsGuardedBridgeTests
         Assert.False(System.IO.Directory.Exists(Path.Combine(fixture.Directory, "guarded-sync")));
         Assert.False(System.IO.Directory.Exists(Path.Combine(fixture.Directory + "-moved", "guarded-sync")));
     }
+
+    [Fact]
+    public async Task DefaultOffDoesNotNegotiateOrEnrollEvenWhenServerSupportsProtectedSync()
+    {
+        await using var fixture = new Fixture(optIn: false);
+        Assert.Null(await fixture.Negotiate());
+        Assert.Equal(0, fixture.Handler.Requests);
+        Assert.False(Directory.Exists(Path.Combine(fixture.Directory, "guarded-sync")));
+        Assert.False(new WindowsPreferencesStore(fixture.Directory).Read().ProtectedSynchronizationEnabled);
+    }
+
+    [Fact]
+    public async Task ExplicitOptInAppliesReserveAndSwitchingOffRetainsEnrollmentWithoutNetworkOrLegacyFallback()
+    {
+        await using var fixture = new Fixture(optIn: false);
+        var store = new WindowsPreferencesStore(fixture.Directory);
+        store.Write(WindowsPreferences.Default with { ProtectedSynchronizationEnabled = true, MinimumFreeDiskBytes = 123456 });
+        Assert.Equal(123456, (await fixture.Negotiate())!.Budget.MinimumFreeDiskBytes);
+        var marker = Path.Combine(fixture.Directory, "guarded-sync", WindowsGuardedCapabilities.NamespaceKey(fixture.Origin, Device, Root) + ".json");
+        var before = await File.ReadAllBytesAsync(marker, Ct);
+        store.Write(store.ReadForUpdate() with { ProtectedSynchronizationEnabled = false });
+        var requests = fixture.Handler.Requests;
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Negotiate());
+        Assert.Contains("paused", failure.Message); Assert.Equal(requests, fixture.Handler.Requests);
+        Assert.Equal(before, await File.ReadAllBytesAsync(marker, Ct));
+        Assert.Equal(123456, store.Read().MinimumFreeDiskBytes);
+        store.Write(store.ReadForUpdate() with { ProtectedSynchronizationEnabled = true });
+        Assert.NotNull(await fixture.Negotiate());
+        Assert.Equal(before, await File.ReadAllBytesAsync(marker, Ct));
+    }
+
+    [Fact]
+    public async Task PausedProtectedProfileRefusesServiceBeforeConnectionOrDataRecoveryRequests()
+    {
+        await using var fixture = new Fixture(); Assert.NotNull(await fixture.Negotiate());
+        var store = new WindowsPreferencesStore(fixture.Directory);
+        store.Write(store.ReadForUpdate() with { ProtectedSynchronizationEnabled = false });
+        var before = fixture.Handler.Requests;
+        await using var service = fixture.Service();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.SyncAsync("owned-client", [],
+            new(new Uri("https://kernel.invalid"), new string('a', 43), new string('b', 43), "Assigned"), cancellationToken: Ct));
+        Assert.Equal(before, fixture.Handler.Requests);
+    }
     private sealed class Fixture : IAsyncDisposable
     {
         internal string Directory { get; } = Path.Combine(Path.GetTempPath(), "neptune-guarded-bridge-" + Guid.NewGuid().ToString("N"));
         internal Uri Origin { get; } = new("https://owned-saturn.invalid");
         internal Handler Handler { get; } = new();
         private readonly HttpClient _http;
-        internal Fixture() { System.IO.Directory.CreateDirectory(Directory); _http = new(Handler); }
+        internal Fixture(bool optIn = true)
+        {
+            System.IO.Directory.CreateDirectory(Directory); _http = new(Handler);
+            if (optIn) new WindowsPreferencesStore(Directory).Write(WindowsPreferences.Default with { ProtectedSynchronizationEnabled = true });
+        }
+        internal WindowsSyncService Service() => new(new("protected-test", Directory, false), _http);
         internal Task<WindowsGuardedCapability?> Negotiate() => WindowsGuardedCapabilities.NegotiateAsync(_http, Origin, new string('b', 43), Device, Root, Directory, Ct);
         public ValueTask DisposeAsync()
         {
