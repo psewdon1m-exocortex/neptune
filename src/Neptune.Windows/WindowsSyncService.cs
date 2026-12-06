@@ -578,7 +578,7 @@ public sealed partial class WindowsSyncService(WindowsProfileContext profile, Ht
         cancellationToken = deadline.Token;
         var register = new KernelRegisterClient(_http, Path.Combine(profile.StateDirectory, "register-lkg.json"));
         string[] keys = ["services.saturn.sni", "services.saturn.port", "services.saturn.paths.sync", "services.saturn.paths.sync_preferences"];
-        var snapshot = connection.KernelCredentialKind == WindowsKernelCredentialKind.NeptuneOutdoorToken
+        var snapshot = connection.KernelCredentialKind is WindowsKernelCredentialKind.NeptuneOutdoorToken or WindowsKernelCredentialKind.HyperionOutdoorToken
             ? await register.ResolveOutdoorAsync(connection.KernelOrigin, connection.KernelToken, keys, cancellationToken, allowCachedMetadata: connection.SaturnToken.Trim().Length == 43)
             : await register.GetSnapshotAsync(connection.KernelOrigin, connection.KernelToken, cancellationToken, keys, allowCachedMetadata: connection.SaturnToken.Trim().Length == 43);
         using (snapshot)

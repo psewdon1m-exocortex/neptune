@@ -14,37 +14,48 @@ public sealed record WindowsRelease(Version Version, string VersionText, Uri Dow
 {
     public string Packaging { get; init; }="portable-zip";
     public WindowsRelease? PreviousInstaller { get; init; }
+    public string Product { get; init; } = "neptune-windows";
+    public string Executable { get; init; } = "Neptune.Windows.exe";
 }
 
 public sealed class WindowsUpdateService(WindowsProfileContext profile)
 {
     private const string ReleaseTagPrefix = "neptune-v";
     private readonly HttpClient _http = CreateHttpClient();
+    private readonly Version? _testVersion;
+    private readonly bool? _testInstalled;
+    private readonly bool? _testRequiresWriter;
+    private readonly string? _testTrustFile;
 
-    public Version CurrentVersion => Assembly.GetEntryAssembly()?.GetName().Version ?? new Version(0, 0, 0, 0);
+    internal WindowsUpdateService(WindowsProfileContext profile, HttpClient http, Version version, bool installed, bool requiresWriter, string trustFile) : this(profile)
+    { _http = http; _testVersion = version; _testInstalled = installed; _testRequiresWriter = requiresWriter; _testTrustFile = trustFile; }
+
+    public Version CurrentVersion => _testVersion ?? Assembly.GetEntryAssembly()?.GetName().Version ?? new Version(0, 0, 0, 0);
 
     public async Task<WindowsRelease?> CheckAsync(WindowsConnection connection, CancellationToken cancellationToken = default)
     {
-        var installed=WindowsPackagingPolicy.IsInstalled(AppContext.BaseDirectory);
-        var requiresClientWriter=await WindowsProfileCommands.UsesClientEvolutionAsync(profile,cancellationToken);
+        var installed=_testInstalled ?? WindowsPackagingPolicy.IsInstalled(AppContext.BaseDirectory);
+        var requiresClientWriter=_testRequiresWriter ?? await WindowsProfileCommands.UsesClientEvolutionAsync(profile,cancellationToken);
+        var repositoryKey = connection.KernelCredentialKind == WindowsKernelCredentialKind.HyperionOutdoorToken
+            ? "repositories.hyperion.url" : "repositories.neptune.url";
         var register = new KernelRegisterClient(_http, Path.Combine(profile.StateDirectory, "register-update-lkg.json"));
-        using var snapshot = connection.KernelCredentialKind == WindowsKernelCredentialKind.NeptuneOutdoorToken
-            ? await register.ResolveOutdoorAsync(connection.KernelOrigin, connection.KernelToken, ["repositories.neptune.url"], cancellationToken)
-            : await register.GetSnapshotAsync(connection.KernelOrigin, connection.KernelToken, cancellationToken, ["repositories.neptune.url"]);
-        var repository = RegisterValues.RequiredString(snapshot.RootElement.GetProperty("values"), "repositories.neptune.url");
+        using var snapshot = connection.KernelCredentialKind is WindowsKernelCredentialKind.NeptuneOutdoorToken or WindowsKernelCredentialKind.HyperionOutdoorToken
+            ? await register.ResolveOutdoorAsync(connection.KernelOrigin, connection.KernelToken, [repositoryKey], cancellationToken)
+            : await register.GetSnapshotAsync(connection.KernelOrigin, connection.KernelToken, cancellationToken, [repositoryKey]);
+        var repository = RegisterValues.RequiredString(snapshot.RootElement.GetProperty("values"), repositoryKey);
         var (owner, name) = ParseRepository(repository);
         var releases = await _http.GetFromJsonAsync<GitHubRelease[]>(
             $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(name)}/releases?per_page=30", cancellationToken) ?? [];
 
-        foreach (var release in releases.Where(value => !value.Draft && !value.Prerelease && value.TagName.StartsWith(ReleaseTagPrefix, StringComparison.Ordinal))
-                     .Select(value => (Release: value, VersionText: value.TagName[ReleaseTagPrefix.Length..], Version: ParseVersion(value.TagName[ReleaseTagPrefix.Length..])))
-                     .Where(value => value.Version is not null)
+        foreach (var release in releases.Where(value => !value.Draft && !value.Prerelease)
+                     .Select(value => { var identity = WindowsUpdateIdentity.FromTag(value.TagName, out var text, out var version); return (Release: value, VersionText: text, Version: version, Identity: identity); })
+                     .Where(value => value.Identity is not null)
                      .OrderByDescending(value => value.Version))
         {
             if (release.Version! <= CurrentVersion) return null;
-            if(release.Release.Assets.Any(a=>a.Name=="neptune-windows-bundle.json"))
+            if(release.Release.Assets.Any(a=>a.Name==release.Identity!.BundleName))
             {
-                var selected=await ReadBundleAsync(release.Release,release.VersionText,installed?"per-user-msi":"portable-zip",cancellationToken,requiresClientWriter);
+                var selected=await ReadBundleAsync(release.Release,release.VersionText,installed?"per-user-msi":"portable-zip",cancellationToken,requiresClientWriter,release.Identity);
                 if(installed)
                 {
                     var previous=releases.SingleOrDefault(r=>!r.Draft&&!r.Prerelease&&r.TagName==ReleaseTagPrefix+CurrentVersion.ToString(3))
@@ -53,13 +64,14 @@ public sealed class WindowsUpdateService(WindowsProfileContext profile)
                 }
                 return selected;
             }
+            if(release.Identity == WindowsUpdateIdentity.Hyperion)throw new InvalidDataException("Hyperion requires its signed transition bundle.");
             if(installed)throw new InvalidDataException("Installed updates require a signed Windows bundle with MSI compatibility bounds.");
             if(requiresClientWriter)throw new InvalidDataException("This profile requires a bundle declaring client evolution compatibility.");
             var manifestAsset = release.Release.Assets.SingleOrDefault(value => value.Name == "neptune-windows-release.json")
                 ?? throw new InvalidDataException("Windows release manifest is missing.");
             var signatureAsset = release.Release.Assets.SingleOrDefault(value => value.Name == "neptune-windows-release.json.sig.json")
                 ?? throw new InvalidDataException("Windows release signature is missing.");
-            var trustFile = Environment.GetEnvironmentVariable("NEPTUNE_RELEASE_TRUST_FILE")
+            var trustFile = _testTrustFile ?? Environment.GetEnvironmentVariable("NEPTUNE_RELEASE_TRUST_FILE")
                 ?? Path.Combine(AppContext.BaseDirectory, "release-trust", "neptune.pem");
             var verified = await ReleaseSignature.DownloadManifestAsync(_http, manifestAsset.DownloadUrl, signatureAsset.DownloadUrl, trustFile, cancellationToken);
             var manifest = System.Text.Json.JsonSerializer.Deserialize<ReleaseManifest>(verified)
@@ -76,6 +88,7 @@ public sealed class WindowsUpdateService(WindowsProfileContext profile)
 
     public async Task<string> DownloadAsync(WindowsRelease release, IProgress<int>? progress = null, CancellationToken cancellationToken = default)
     {
+        WindowsUpdateIdentity.RequirePair(release.Product, release.Executable);
         if (release.DownloadUri.Scheme != Uri.UriSchemeHttps) throw new InvalidDataException("Windows release download requires HTTPS.");
         if(release.ArtifactName!=Path.GetFileName(release.ArtifactName)||release.ArtifactName.IndexOfAny(['/', '\\', ':'])>=0)throw new InvalidDataException("Unsafe release artifact name.");
         var updateRoot = Path.Combine(profile.StateDirectory, "updates", $"{release.VersionText}-{Guid.NewGuid():N}");
@@ -108,19 +121,25 @@ public sealed class WindowsUpdateService(WindowsProfileContext profile)
         if(release.Packaging=="per-user-msi")
         {
             WindowsInstallerTrust.RequireTrusted(archivePath);
+            WindowsInstallerTrust.RequireIdentity(archivePath,release.VersionText,release.Product);
             var previous=release.PreviousInstaller??throw new InvalidDataException("Previous MSI identity missing.");
             var previousPath=Path.Combine(updateRoot,"previous.msi");
             await DownloadPreviousInstallerAsync(previous,previousPath,cancellationToken);WindowsInstallerTrust.RequireTrusted(previousPath);
+            WindowsInstallerTrust.RequireIdentity(previousPath,previous.VersionText,previous.Product);
             var helper=Path.Combine(updateRoot,"helper");WindowsUpdateTransaction.CopyPayload(AppContext.BaseDirectory,helper);
-            await WindowsProfileCommands.WriteJsonAsync(Path.Combine(helper,"update-package.json"),new WindowsStagedUpdate(release.Packaging,archivePath,release.Sha256,release.VersionText,previousPath,previous.Sha256),cancellationToken);
+            await WindowsProfileCommands.WriteJsonAsync(Path.Combine(helper,"update-package.json"),new WindowsStagedUpdate(release.Packaging,archivePath,release.Sha256,release.VersionText,previousPath,previous.Sha256,release.Product,release.Executable),cancellationToken);
             return helper;
         }
         var staging = Path.Combine(updateRoot, "staging");
         Directory.CreateDirectory(staging);
         ExtractSafely(archivePath, staging);
-        if (!File.Exists(Path.Combine(staging, "Neptune.Windows.exe"))) throw new InvalidDataException("Downloaded update has no Neptune executable.");
-        await WindowsProfileCommands.WriteJsonAsync(Path.Combine(staging,"update-package.json"),new WindowsStagedUpdate(release.Packaging,archivePath,release.Sha256,release.VersionText),cancellationToken);
-        return staging;
+        if (!File.Exists(Path.Combine(staging, release.Executable))) throw new InvalidDataException("Downloaded update has no declared product executable.");
+        // The accepted old helper owns the transaction and recovery. Never
+        // execute an unqualified future product's apply implementation first.
+        var portableHelper = Path.Combine(updateRoot, "helper");
+        WindowsUpdateTransaction.CopyPayload(AppContext.BaseDirectory, portableHelper);
+        await WindowsProfileCommands.WriteJsonAsync(Path.Combine(portableHelper,"update-package.json"),new WindowsStagedUpdate(release.Packaging,archivePath,release.Sha256,release.VersionText,Product:release.Product,Executable:release.Executable,PayloadDirectory:staging),cancellationToken);
+        return portableHelper;
     }
 
     public void BeginApply(string stagingDirectory)
@@ -138,14 +157,14 @@ public sealed class WindowsUpdateService(WindowsProfileContext profile)
         _ = Process.Start(start) ?? throw new InvalidOperationException("Could not start the Neptune update helper.");
     }
 
-    private async Task<WindowsRelease> ReadBundleAsync(GitHubRelease release,string version,string packaging,CancellationToken ct,bool requiresClientWriter=false)
+    private async Task<WindowsRelease> ReadBundleAsync(GitHubRelease release,string version,string packaging,CancellationToken ct,bool requiresClientWriter=false,WindowsUpdateIdentity? identity=null)
     {
-        var manifest=release.Assets.Single(a=>a.Name=="neptune-windows-bundle.json");
-        var signature=release.Assets.Single(a=>a.Name=="neptune-windows-bundle.json.sig.json");
-        var trust=Environment.GetEnvironmentVariable("NEPTUNE_RELEASE_TRUST_FILE")??Path.Combine(AppContext.BaseDirectory,"release-trust","neptune.pem");
+        identity ??= WindowsUpdateIdentity.Neptune;
+        var manifest=release.Assets.Single(a=>a.Name==identity.BundleName);
+        var signature=release.Assets.Single(a=>a.Name==identity.BundleName+".sig.json");
+        var trust=_testTrustFile ?? Environment.GetEnvironmentVariable("NEPTUNE_RELEASE_TRUST_FILE")??Path.Combine(AppContext.BaseDirectory,"release-trust","neptune.pem");
         using var json=System.Text.Json.JsonDocument.Parse(await ReleaseSignature.DownloadManifestAsync(_http,manifest.DownloadUrl,signature.DownloadUrl,trust,ct));var root=json.RootElement;
-        if(root.GetProperty("schema").GetString()!="exocortex.neptune.windows-bundle.v1"||root.GetProperty("product").GetString()!="neptune-windows"
-            ||root.GetProperty("runtime").GetString()!="win-x64"||root.GetProperty("version").GetString()!=version)throw new InvalidDataException("Windows bundle identity mismatch.");
+        identity.ValidateBundle(root,version,CurrentVersion);
         var compatibility=root.GetProperty("compatibility");
         if(requiresClientWriter&&(!compatibility.TryGetProperty("client_evolution_max",out var evolution)||evolution.GetInt32()<1))throw new InvalidDataException("Windows bundle cannot recover this profile's extended originals.");
         if(compatibility.GetProperty("sync_protocol_min").GetInt32()>1||compatibility.GetProperty("sync_protocol_max").GetInt32()<1)throw new InvalidDataException("Windows bundle is not protocol-compatible.");
@@ -155,7 +174,7 @@ public sealed class WindowsUpdateService(WindowsProfileContext profile)
         if(!IsSha256(sha)||artifact!=Path.GetFileName(artifact)||variant.GetProperty("size").GetInt64() is <1 or >2L*1024*1024*1024)throw new InvalidDataException("Windows bundle artifact is invalid.");
         var asset=release.Assets.Single(a=>a.Name==artifact);
         if(asset.DownloadUrl.AbsoluteUri!=variant.GetProperty("url").GetString())throw new InvalidDataException("Bundle artifact URL differs from the release.");
-        return new(Version.Parse(version),version,asset.DownloadUrl,artifact,sha.ToLowerInvariant()){Packaging=packaging};
+        return new(Version.Parse(version),version,asset.DownloadUrl,artifact,sha.ToLowerInvariant()){Packaging=packaging, Product=identity.Product, Executable=identity.Executable};
     }
     private async Task DownloadPreviousInstallerAsync(WindowsRelease previous,string path,CancellationToken ct)
     {
@@ -205,7 +224,7 @@ public sealed class WindowsUpdateService(WindowsProfileContext profile)
     private static Version? ParseVersion(string value) => Version.TryParse(value, out var version) ? version : null;
     private static bool IsSha256(string value) => value.Length == 64 && value.All(Uri.IsHexDigit);
 
-    private static void ExtractSafely(string archivePath, string destination)
+    internal static void ExtractSafely(string archivePath, string destination)
     {
         var root = Path.GetFullPath(destination) + Path.DirectorySeparatorChar;
         using var archive = ZipFile.OpenRead(archivePath);

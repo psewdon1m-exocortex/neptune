@@ -40,7 +40,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: psewdon1m-exocortex/kernel
-          ref: 3dff6a49d4be5b6ef1996079eb37293f4e4a01cc
+          ref: 6f2e83d326c7e8effec1673999f86ab8e4eaad3b
           path: .kernel-contract
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
@@ -57,7 +57,7 @@ jobs:
           python3 scripts/known-problems-gate.py --record unit --command dotnet test tests/Neptune.Core.Tests/Neptune.Core.Tests.csproj -c Release
           python3 scripts/known-problems-gate.py --record linux-package --command bash scripts/verify-linux-package.sh
           python3 scripts/known-problems-gate.py --record windows-package --command dotnet build Neptune.slnx -c Release -p:EnableWindowsTargeting=true
-          python3 scripts/known-problems-gate.py --record kernel-register-contract --command bash -lc 'cd .kernel-contract && node --test tests/wyvern-machine-enrollment.test.js tests/outdoor-tokens.test.js && KERNEL_CONTRACT_ROOT=. node --test ../scripts/test-kernel040-compat.mjs'
+          python3 scripts/known-problems-gate.py --record kernel-register-contract --command bash -lc 'cd .kernel-contract && node --test tests/wyvern-machine-enrollment.test.js tests/outdoor-tokens.test.js tests/hyperion-outdoor-transition.test.js && KERNEL_CONTRACT_ROOT=. node --test ../scripts/test-kernel040-compat.mjs'
           python3 scripts/known-problems-gate.py --phase pre-signing
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()

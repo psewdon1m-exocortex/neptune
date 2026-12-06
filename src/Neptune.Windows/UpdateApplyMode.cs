@@ -21,7 +21,7 @@ public static class UpdateApplyMode
         var package=File.Exists(metadata)?System.Text.Json.JsonSerializer.Deserialize<WindowsStagedUpdate>(File.ReadAllText(metadata)):null;
         if(package is not null)WindowsUpdateTransaction.RequireHash(package.Package,package.Sha256);
         if(package?.Packaging=="per-user-msi")WindowsUpdateTransaction.ApplyInstaller(package,target,profile);
-        else WindowsUpdateTransaction.ApplyPortable(source,target,profile,relaunch:true);
+        else WindowsUpdateTransaction.ApplyPortable(source,target,profile,relaunch:true,update:package);
     }
 
     internal static void WaitForParent(string[] arguments,bool required)
@@ -39,9 +39,10 @@ public static class UpdateApplyMode
         return arguments[index + 1];
     }
 
-    internal static ProcessStartInfo CreateRelaunchStartInfo(string target, string profile)
+    internal static ProcessStartInfo CreateRelaunchStartInfo(string target, string profile, string executableName="Neptune.Windows.exe")
     {
-        var executable = Path.Combine(target, "Neptune.Windows.exe");
+        if(executableName is not("Neptune.Windows.exe" or "Hyperion.Windows.exe"))throw new InvalidDataException("Unknown update executable.");
+        var executable = Path.Combine(target, executableName);
         var start = new ProcessStartInfo(executable) { UseShellExecute = false, WorkingDirectory = target };
         start.ArgumentList.Add("--profile"); start.ArgumentList.Add(profile);
         return start;

@@ -21,6 +21,7 @@ public sealed class WindowsConnectionStore(string stateDirectory)
         {
             null or "legacy-service" => WindowsKernelCredentialKind.LegacyServiceToken,
             "neptune-outdoor-v1" => WindowsKernelCredentialKind.NeptuneOutdoorToken,
+            "hyperion-outdoor-v1" => WindowsKernelCredentialKind.HyperionOutdoorToken,
             _ => throw new InvalidDataException("Neptune Kernel credential type is invalid."),
         };
         return new WindowsConnection(new Uri(stored.KernelOrigin), Unprotect(stored.KernelToken), Unprotect(stored.SaturnToken),
@@ -34,6 +35,7 @@ public sealed class WindowsConnectionStore(string stateDirectory)
         {
             WindowsKernelCredentialKind.LegacyServiceToken => "legacy-service",
             WindowsKernelCredentialKind.NeptuneOutdoorToken => "neptune-outdoor-v1",
+            WindowsKernelCredentialKind.HyperionOutdoorToken => "hyperion-outdoor-v1",
             _ => throw new InvalidDataException("Neptune Kernel credential type is invalid."),
         };
         var stored = new StoredWindowsConnection(connection.KernelOrigin.AbsoluteUri, Protect(connection.KernelToken), Protect(connection.SaturnToken), connection.RemoteFolder.Trim(), kind);

@@ -4,6 +4,7 @@ public enum WindowsKernelCredentialKind
 {
     LegacyServiceToken = 0,
     NeptuneOutdoorToken = 1,
+    HyperionOutdoorToken = 2,
 }
 
 public sealed record WindowsConnection(

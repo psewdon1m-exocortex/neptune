@@ -1,5 +1,9 @@
 # Neptune implementation contract
 
+Neptune **0.2.5** is the first Hyperion migration stage: a compatible update
+bridge that keeps current profiles, credentials, settings and installation
+paths. See [the signed handoff and owner deployment contract](docs/HYPERION_STAGE1.md).
+
 > Documentation authority: the workspace-wide [Part 00](https://github.com/psewdon1m-exocortex/general/blob/main/PART_00_SYSTEM_UNIFICATION_SPECIFICATION.md)
 > and its applicable Parts are normative. This repository documents
 > Neptune-specific details only; a conflict is corrected here and a material

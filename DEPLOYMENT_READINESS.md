@@ -1,5 +1,14 @@
 # neptune deployment and recovery contract
 
+Stage 1 in Neptune 0.2.5 preserves installation/profile paths and credentials.
+Known Neptune/Hyperion release families share the existing publisher trust;
+Hyperion additionally requires a signed read-only legacy-profile handoff. The
+old helper retains MSI/ZIP recovery ownership, verifies the real MSI upgrade
+family and refuses health/rollback if profile bytes changed. Existing 0.4.0
+discovery remains usable; the new release contract pins Kernel 0.4.1. Production
+Register and actual stage 2 migration are separate owner checkpoints. See the
+[transition contract](docs/HYPERION_STAGE1.md).
+
 This service-local record is subordinate to the coordinated
 [Part 11 deployment profile](https://github.com/psewdon1m-exocortex/general/blob/main/PART_11_INITIAL_MULTI_SERVICE_DEPLOYMENT.md)
 and the shared-agent contracts in

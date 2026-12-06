@@ -25,7 +25,13 @@ public sealed partial class Stage3ChatBTests
     private static string RepositoryFile(string path)
     {
         for(var at=new DirectoryInfo(AppContext.BaseDirectory);at is not null;at=at.Parent)
-        {var candidate=Path.Combine(at.FullName,path);if(File.Exists(candidate))return candidate;}
+        {
+            var candidate=Path.Combine(at.FullName,path);if(File.Exists(candidate))return candidate;
+            // The client checkout may be renamed or an isolated Git worktree.
+            // Resolve its own helper relative to its actual source root.
+            if(path.StartsWith("neptune/",StringComparison.Ordinal)&&File.Exists(Path.Combine(at.FullName,"src","Neptune.Core","Neptune.Core.csproj")))
+            {candidate=Path.Combine(at.FullName,path["neptune/".Length..]);if(File.Exists(candidate))return candidate;}
+        }
         var shipped=Path.Combine(AppContext.BaseDirectory,"TestData",Path.GetFileName(path));
         if(File.Exists(shipped))return shipped;
         throw new FileNotFoundException("Shared contract fixture missing",path);

@@ -7,7 +7,8 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Neptune.Windows;
 
-internal sealed record WindowsStagedUpdate(string Packaging,string Package,string Sha256,string Version,string? PreviousPackage=null,string? PreviousSha256=null);
+internal sealed record WindowsStagedUpdate(string Packaging,string Package,string Sha256,string Version,string? PreviousPackage=null,string? PreviousSha256=null,
+    string Product="neptune-windows",string Executable="Neptune.Windows.exe",string? PayloadDirectory=null);
 internal sealed record WindowsUpdateJournal(string Schema,string Target,string Previous,string Candidate,string Profile,string HealthToken,string Phase,string Packaging,WindowsStagedUpdate? Installer=null,string? RecoveryHelper=null,string? ProfileStateSha256=null,string? PreviousPayloadSha256=null,int ProfileFingerprintVersion=1);
 
 internal static partial class WindowsUpdateTransaction
@@ -32,13 +33,13 @@ internal static partial class WindowsUpdateTransaction
     private static void Save(WindowsUpdateJournal journal)=>WindowsProfileCommands.WriteJsonAsync(JournalPath(journal.Target),journal).GetAwaiter().GetResult();
     private static void RequireClosedProfiles(string target)
     {
-        var executable=Path.Combine(Path.GetFullPath(target),"Neptune.Windows.exe");
-        foreach(var process in Process.GetProcessesByName("Neptune.Windows"))
+        var executables=new[]{"Neptune.Windows.exe","Hyperion.Windows.exe"}.Select(name=>Path.Combine(Path.GetFullPath(target),name)).ToArray();
+        foreach(var process in new[]{"Neptune.Windows","Hyperion.Windows"}.SelectMany(Process.GetProcessesByName))
         {
             using(process)
             {
                 if(process.Id==Environment.ProcessId)continue;
-                if(string.Equals(ReadProcessImagePath(process.Id),executable,StringComparison.OrdinalIgnoreCase))
+                if(executables.Contains(ReadProcessImagePath(process.Id),StringComparer.OrdinalIgnoreCase))
                     throw new IOException("Close every Neptune profile using this installation before applying the update.");
             }
         }
@@ -135,13 +136,27 @@ internal static partial class WindowsUpdateTransaction
             ||journal.ProfileFingerprintVersion is not(1 or 2))throw new InvalidDataException("Update journal paths or identity changed.");
         WindowsGuardedCapabilities.RequirePlainAncestors(target);WindowsGuardedCapabilities.RequirePlainAncestors(journal.Previous);WindowsGuardedCapabilities.RequirePlainAncestors(journal.Candidate);
         if(journal.RecoveryHelper is not null)WindowsGuardedCapabilities.RequirePlainAncestors(journal.RecoveryHelper);
+        if(journal.Installer is not null)
+        {
+            WindowsUpdateIdentity.RequirePair(journal.Installer.Product,journal.Installer.Executable);
+            if(journal.Installer.Packaging!=journal.Packaging)throw new InvalidDataException("Update packaging identity changed.");
+        }
     }
-    internal static void ApplyPortable(string source,string target,string profile,bool relaunch)
+    internal static void ApplyPortable(string source,string target,string profile,bool relaunch,WindowsStagedUpdate? update=null)
     {
         target=Path.TrimEndingDirectorySeparator(Path.GetFullPath(target));using var gate=AcquireUpdateLease(target);
         WindowsPackagingPolicy.RequirePortableDirectory(target);RequireClosedProfiles(target);Recover(target);
-        var id=Guid.NewGuid().ToString("N");var journal=new WindowsUpdateJournal("neptune.windows-update.v1",target,target+".previous-"+id,target+".candidate-"+id,profile,id,"prepared","portable-zip");
-        Validate(journal,target);CopyPayload(source,journal.Candidate);journal=PrepareRecovery(journal);Save(journal);RegisterRecovery(journal);
+        var id=Guid.NewGuid().ToString("N");var journal=new WindowsUpdateJournal("neptune.windows-update.v1",target,target+".previous-"+id,target+".candidate-"+id,profile,id,"prepared","portable-zip",update);
+        Validate(journal,target);
+        if(update is null)CopyPayload(source,journal.Candidate);
+        else
+        {
+            RequireHash(update.Package,update.Sha256);
+            Directory.CreateDirectory(journal.Candidate);
+            WindowsUpdateService.ExtractSafely(update.Package,journal.Candidate);
+            if(!File.Exists(Path.Combine(journal.Candidate,update.Executable)))throw new InvalidDataException("Candidate product executable is missing.");
+        }
+        journal=PrepareRecovery(journal);Save(journal);RegisterRecovery(journal);
         try
         {
             Directory.Move(target,journal.Previous);Save(journal with{Phase="previous-retained"});
@@ -150,15 +165,17 @@ internal static partial class WindowsUpdateTransaction
         }
         catch{Recover(target);throw;}
         UnregisterRecovery(journal);gate.Dispose();
-        if(relaunch)Process.Start(UpdateApplyMode.CreateRelaunchStartInfo(target,profile));
+        if(relaunch)Process.Start(UpdateApplyMode.CreateRelaunchStartInfo(target,profile,journal.Installer?.Executable??"Neptune.Windows.exe"));
     }
     internal static void ApplyInstaller(WindowsStagedUpdate update,string target,string profile)
     {
+        WindowsUpdateIdentity.RequirePair(update.Product,update.Executable);
         target=Path.TrimEndingDirectorySeparator(Path.GetFullPath(target));using var gate=AcquireUpdateLease(target);RequireClosedProfiles(target);Recover(target);
         if(!WindowsPackagingPolicy.IsInstalled(target))throw new InvalidOperationException("The update target does not match the registered Windows Installer directory.");
         if(update.PreviousPackage is null||update.PreviousSha256 is null)throw new InvalidOperationException("Installer rollback requires the verified previous MSI package.");
         RequireHash(update.Package,update.Sha256);RequireHash(update.PreviousPackage,update.PreviousSha256);
         WindowsInstallerTrust.RequireTrusted(update.Package);WindowsInstallerTrust.RequireTrusted(update.PreviousPackage);
+        WindowsInstallerTrust.RequireIdentity(update.Package,update.Version,update.Product);
         var id=Guid.NewGuid().ToString("N");var journal=new WindowsUpdateJournal("neptune.windows-update.v1",target,target+".previous-"+id,target+".candidate-"+id,profile,id,"prepared","per-user-msi",update);Validate(journal,target);
         CopyPayload(target,journal.Previous);journal=PrepareRecovery(journal);Save(journal);RegisterRecovery(journal);
         try{RunInstaller(update.Package,false,target);Save(journal with{Phase="installed"});RequireHealthy(journal,false);}
@@ -167,7 +184,7 @@ internal static partial class WindowsUpdateTransaction
             // MSI owns registration and component files throughout rollback.
             Recover(target);gate.Dispose();Process.Start(UpdateApplyMode.CreateRelaunchStartInfo(target,profile));throw;
         }
-        UnregisterRecovery(journal);gate.Dispose();Process.Start(UpdateApplyMode.CreateRelaunchStartInfo(target,profile));
+        UnregisterRecovery(journal);gate.Dispose();Process.Start(UpdateApplyMode.CreateRelaunchStartInfo(target,profile,update.Executable));
     }
     internal static ProcessStartInfo CreateInstallerStartInfo(string package,bool remove,string target)
     {
@@ -191,15 +208,17 @@ internal static partial class WindowsUpdateTransaction
         var health=JournalPath(journal.Target)+".health-"+journal.HealthToken;
         WindowsGuardedCapabilities.RequirePlainAncestors(health);
         if(File.Exists(health))File.Delete(health);
-        var start=UpdateApplyMode.CreateRelaunchStartInfo(journal.Target,journal.Profile);
+        var start=UpdateApplyMode.CreateRelaunchStartInfo(journal.Target,journal.Profile,journal.Installer?.Executable??"Neptune.Windows.exe");
         start.ArgumentList.Add("--update-health");start.ArgumentList.Add(journal.HealthToken);
+        if(journal.Installer?.Product=="hyperion-windows")
+        {start.ArgumentList.Add("--update-origin");start.ArgumentList.Add(journal.Target);}
         using var process=Process.Start(start)??throw new IOException("Updated Neptune did not start.");
         try
         {
             for(var n=0;n<120;n++)
             {
                 if(File.Exists(health)&&File.ReadAllText(health)==journal.HealthToken)
-                {if(!process.WaitForExit(10_000)||process.ExitCode!=0)throw new IOException("Update health process did not release the profile successfully.");Save(journal with{Phase="healthy"});if(relaunch)Process.Start(UpdateApplyMode.CreateRelaunchStartInfo(journal.Target,journal.Profile));return;}
+                {if(!process.WaitForExit(10_000)||process.ExitCode!=0)throw new IOException("Update health process did not release the profile successfully.");RequireUnchangedProfileState(journal);Save(journal with{Phase="healthy"});if(relaunch)Process.Start(UpdateApplyMode.CreateRelaunchStartInfo(journal.Target,journal.Profile,journal.Installer?.Executable??"Neptune.Windows.exe"));return;}
                 if(process.HasExited)break;Thread.Sleep(500);
             }
             throw new IOException("Updated Neptune did not complete its offline profile health check. Previous payload retained.");

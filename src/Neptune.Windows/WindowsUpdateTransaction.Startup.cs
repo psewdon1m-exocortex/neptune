@@ -116,7 +116,7 @@ internal static partial class WindowsUpdateTransaction
         {
             // Prefer completing the read-only health check. In particular, an
             // old journal without a baseline cannot authorize automatic rollback.
-            if(journal.Phase=="installed"&&File.Exists(Path.Combine(target,"Neptune.Windows.exe")))
+            if(journal.Phase=="installed"&&File.Exists(Path.Combine(target,journal.Installer?.Executable??"Neptune.Windows.exe")))
             {
                 try{RequireHealthy(journal,false);}
                 catch{Recover(target);}
@@ -124,7 +124,8 @@ internal static partial class WindowsUpdateTransaction
             else Recover(target);
         }
         UnregisterRecovery(journal);gate.Dispose();
-        Process.Start(UpdateApplyMode.CreateRelaunchStartInfo(target,profile));
+        var final=ReadJournal(target)??throw new InvalidDataException("Final update journal missing.");
+        Process.Start(UpdateApplyMode.CreateRelaunchStartInfo(target,profile,final.Phase=="healthy"?final.Installer?.Executable??"Neptune.Windows.exe":"Neptune.Windows.exe"));
     }
 
     private static void RequireUnchangedProfileState(WindowsUpdateJournal journal)

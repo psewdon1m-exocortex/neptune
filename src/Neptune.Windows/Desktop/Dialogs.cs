@@ -150,7 +150,7 @@ internal sealed partial class DesktopWindow
         var existing = engine.Connection;
         var label = Field(dialog.Panel, "Storage name", state.Alias);
         var origin = Field(dialog.Panel, "Kernel HTTPS origin", existing?.KernelOrigin.AbsoluteUri ?? "");
-        var kernel = SecretField(dialog.Panel, "Neptune outdoor token", existing?.KernelCredentialKind == WindowsKernelCredentialKind.NeptuneOutdoorToken ? existing.KernelToken : "");
+        var kernel = SecretField(dialog.Panel, "Neptune / Hyperion outdoor token", existing?.KernelCredentialKind is WindowsKernelCredentialKind.NeptuneOutdoorToken or WindowsKernelCredentialKind.HyperionOutdoorToken ? existing.KernelToken : "");
         var saturn = SecretField(dialog.Panel, "Saturn setup code or device credential", existing?.SaturnToken ?? "");
         if (existing?.KernelCredentialKind == WindowsKernelCredentialKind.LegacyServiceToken)
             Add(dialog.Panel, Text("The saved legacy Kernel credential is preserved. Supply a Neptune outdoor token to change the connection.", 12, "Warning"), 8);
@@ -162,7 +162,9 @@ internal sealed partial class DesktopWindow
                 throw new ArgumentException("Enter a valid HTTPS Kernel origin.");
             if (string.IsNullOrWhiteSpace(kernel.Password) || string.IsNullOrWhiteSpace(saturn.Password))
                 throw new ArgumentException("Both the outdoor token and Saturn setup code or credential are required.");
-            await engine.ConnectAsync(new(url, kernel.Password.Trim(), saturn.Password.Trim(), existing?.RemoteFolder ?? "", WindowsKernelCredentialKind.NeptuneOutdoorToken), label.Text);
+            var kind = existing?.KernelCredentialKind == WindowsKernelCredentialKind.HyperionOutdoorToken
+                ? WindowsKernelCredentialKind.HyperionOutdoorToken : WindowsKernelCredentialKind.NeptuneOutdoorToken;
+            await engine.ConnectAsync(new(url, kernel.Password.Trim(), saturn.Password.Trim(), existing?.RemoteFolder ?? "", kind), label.Text);
             return true;
         });
         dialog.Window.ShowDialog(); Render();

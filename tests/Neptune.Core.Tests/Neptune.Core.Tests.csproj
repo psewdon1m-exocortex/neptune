@@ -37,6 +37,8 @@
     <Compile Include="../../src/Neptune.Windows/WindowsProfileCommands.cs" Link="Windows/WindowsProfileCommands.cs" />
     <Compile Include="../../src/Neptune.Windows/WindowsProfileCommands.JournalRecovery.cs" Link="Windows/WindowsProfileCommands.JournalRecovery.cs" />
     <Compile Include="../../src/Neptune.Windows/WindowsUpdateTransaction.cs" Link="Windows/WindowsUpdateTransaction.cs" />
+    <Compile Include="../../src/Neptune.Windows/WindowsUpdateIdentity.cs" Link="Windows/WindowsUpdateIdentity.cs" />
+    <Compile Include="../../src/Neptune.Windows/WindowsUpdateService.cs" Link="Windows/WindowsUpdateService.cs" />
     <Compile Include="../../src/Neptune.Windows/WindowsUpdateTransaction.Startup.cs" Link="Windows/WindowsUpdateTransaction.Startup.cs" />
     <Compile Include="../../src/Neptune.Windows/WindowsInstallerTrust.cs" Link="Windows/WindowsInstallerTrust.cs" />
     <Compile Include="../../src/Neptune.Windows/WindowsLocalSnapshot.cs" Link="Windows/WindowsLocalSnapshot.cs" />

@@ -6,19 +6,27 @@ namespace Neptune.Windows;
 public static class WindowsPackagingPolicy
 {
     internal const string InstallerRegistryKey = @"Software\Exocortex\Neptune\Installer";
+    internal const string HyperionInstallerRegistryKey = @"Software\Exocortex\Hyperion\Installer";
     public static bool IsInstalled(string applicationDirectory)
     {
         if(!OperatingSystem.IsWindows())return false;
-        using var registration=Registry.CurrentUser.OpenSubKey(InstallerRegistryKey);
-        var installed=registration?.GetValue("InstallDirectory") as string;
-        return !string.IsNullOrWhiteSpace(installed)&&string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(applicationDirectory)),Path.TrimEndingDirectorySeparator(Path.GetFullPath(installed)),StringComparison.OrdinalIgnoreCase);
+        foreach(var key in new[]{InstallerRegistryKey,HyperionInstallerRegistryKey})
+        {
+            using var registration=Registry.CurrentUser.OpenSubKey(key);
+            var installed=registration?.GetValue("InstallDirectory") as string;
+            if(!string.IsNullOrWhiteSpace(installed)&&string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(applicationDirectory)),Path.TrimEndingDirectorySeparator(Path.GetFullPath(installed)),StringComparison.OrdinalIgnoreCase))return true;
+        }
+        return false;
     }
 
     public static void RequirePortableDirectory(string applicationDirectory)
     {
         if (!OperatingSystem.IsWindows()) return;
-        using var registration = Registry.CurrentUser.OpenSubKey(InstallerRegistryKey);
-        RequirePortableDirectory(applicationDirectory, registration?.GetValue("InstallDirectory") as string);
+        foreach(var key in new[]{InstallerRegistryKey,HyperionInstallerRegistryKey})
+        {
+            using var registration = Registry.CurrentUser.OpenSubKey(key);
+            RequirePortableDirectory(applicationDirectory, registration?.GetValue("InstallDirectory") as string);
+        }
     }
 
     internal static void RequirePortableDirectory(string applicationDirectory, string? installedDirectory)
